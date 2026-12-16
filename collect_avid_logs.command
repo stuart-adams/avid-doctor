@@ -77,7 +77,7 @@ if [ -n "$VIDEO_PATH" ]; then
   {
     echo "=== Video file: $VIDEO_PATH ==="
     ls -lO "$VIDEO_PATH"                 # size + flags
-    echo; echo "--- Which volume is it on? (smbfs/nfs = network) ---"
+    echo; echo "--- Which volume is it on? (a server-style path means network storage) ---"
     df -h "$VIDEO_PATH"; mount | grep "$(df "$VIDEO_PATH" | tail -1 | awk '{print $1}')"
     echo; echo "--- Codec / frame rate (heavy codecs like ProRes 4444 or H.264 strain the engine) ---"
     mdls -name kMDItemCodecs -name kMDItemDurationSeconds -name kMDItemPixelHeight \

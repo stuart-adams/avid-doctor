@@ -1,0 +1,72 @@
+{
+  "_help": [
+    "Each rule = one known problem, written in plain language. Edit this file, not the Python.",
+    "'all'   : list of regexes - EVERY one must match somewhere in the collected logs.",
+    "'any'   : list of regexes - AT LEAST ONE must match.",
+    "'files' : list of regexes tested against file NAMES (e.g. a crash report exists).",
+    "'verified': false = a guess until we confirm it against real logs from Jordan's Mac.",
+    "Tip: (?i) is already on. Use (?s) inside a pattern to let '.' cross line breaks."
+  ],
+  "rules": [
+    {
+      "id": "ave_stopped",
+      "title": "The video engine crashed",
+      "severity": "high",
+      "any": ["-22004", "Video Engine stopped unexpectedly"],
+      "what": "Pro Tools' video engine (the part that plays the picture) shut itself down mid-session.",
+      "why": "It is a symptom, not the cause. The usual causes are listed in the other findings below.",
+      "fix": "Note the time it happened, then look at the other findings for the likely cause.",
+      "verified": false
+    },
+    {
+      "id": "security_agent_running",
+      "title": "Security software is running and may be scanning your video",
+      "severity": "medium",
+      "all": ["-22004|Video Engine stopped", "sentinel|crowdstrike|falcon|defender|carbonblack|cylance|sophos|mdatp"],
+      "what": "An endpoint security agent is active on this Mac at the same time as the video problem.",
+      "why": "These tools inspect every file that is read. Large video files read in real time can stall.",
+      "fix": "Ask IT to exclude the Pro Tools session folder, the video file's folder and the Pro Tools app from real-time scanning.",
+      "verified": false
+    },
+    {
+      "id": "security_agent_recent_install",
+      "title": "A security agent was installed or updated recently",
+      "severity": "medium",
+      "all": ["(?s)Recent installs.*?(sentinel|crowdstrike|falcon|defender|carbonblack|cylance|sophos|mdatp)"],
+      "what": "The install history shows a security tool was added or updated.",
+      "why": "That matches your timeline: the problem came back the day IT updated the computers.",
+      "fix": "Tell IT the exact update date. Ask whether the agent version changed and whether exclusions were reset.",
+      "verified": false
+    },
+    {
+      "id": "network_storage",
+      "title": "The video file is on network storage",
+      "severity": "high",
+      "all": ["(?s)Which volume(?:(?!Codec).)*?\\b(smbfs|nfs|afpfs|webdav)\\b"],
+      "what": "The video lives on a server, not on this Mac's drive.",
+      "why": "Network drives deliver data unevenly. Video playback needs steady speed, so it stutters and the engine can give up.",
+      "fix": "Copy the video into the session folder on the local drive, relink it, and try again.",
+      "verified": false
+    },
+    {
+      "id": "disk_nearly_full",
+      "title": "The Mac's drive is nearly full",
+      "severity": "medium",
+      "all": ["\\b(9[0-9]|100)%.*?/System/Volumes/Data"],
+      "what": "The main drive is 90% or more full.",
+      "why": "A full drive slows reads and writes, which hurts video and audio playback.",
+      "fix": "Free up space (aim for 20% or more free), then retest.",
+      "verified": false
+    },
+    {
+      "id": "crash_report_present",
+      "title": "Crash reports exist for Pro Tools or the video engine",
+      "severity": "medium",
+      "files": ["crashes/.+"],
+      "what": "macOS recorded at least one crash report for Avid software.",
+      "why": "A crash report names the exact component that failed, which narrows the cause a lot.",
+      "fix": "Send the crash reports (inside the zip) for a closer look.",
+      "verified": false
+    }
+  ]
+}
