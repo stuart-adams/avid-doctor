@@ -35,4 +35,26 @@ final class EngineTests: XCTestCase {
             "--- Which volume is it on? (a server-style path means network storage) ---\n/dev/disk3s5 on / (apfs, local)"]
         XCTAssertFalse(Engine.diagnose(bundle: bundle).contains { $0.id == "network_storage" })
     }
+
+    // MARK: Grafana payload
+
+    func testEndpointAddsPathAndRequiresHTTPS() {
+        XCTAssertEqual(LokiPusher.endpoint(from: "https://logs-prod-012.grafana.net/")?.absoluteString,
+                       "https://logs-prod-012.grafana.net/loki/api/v1/push")
+        XCTAssertNil(LokiPusher.endpoint(from: "http://logs.example.com"))   // never send a token over http
+        XCTAssertNil(LokiPusher.endpoint(from: "not a url"))
+    }
+
+    func testPayloadShapeAndPrivacyDefault() throws {
+        let findings = Engine.diagnose(bundle: ["a.log": "Avid Video Engine stopped unexpectedly -22004 /Users/jordan/x"])
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let data = LokiPusher.payload(findings: findings, host: "mac1", includeEvidence: false, at: date)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let streams = try XCTUnwrap(json["streams"] as? [[String: Any]])
+        XCTAssertEqual(streams.count, findings.count + 1)                    // one per finding + scan_complete
+        let first = try XCTUnwrap(streams.first)
+        let values = try XCTUnwrap(first["values"] as? [[String]])
+        XCTAssertEqual(values[0][0], "1700000000000000000")                  // nanosecond timestamp
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("jordan"))  // evidence not sent by default
+    }
 }

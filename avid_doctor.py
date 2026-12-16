@@ -12,10 +12,17 @@ Only the Python standard library is used, so nothing to install.
 The problem patterns live in rules.json - edit that file to teach it new problems.
 """
 import argparse
+import base64
 import json
+import os
 import re
+import socket
 import sys
+import time
+import urllib.error
+import urllib.request
 import zipfile
+from urllib.parse import urlparse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -108,6 +115,68 @@ def check_read_speed(bundle):
     }
 
 
+# ----------------------------------------------------------------- Grafana Cloud (Loki) push
+def loki_payload(findings, host, include_evidence=False, is_test=False):
+    """Build the JSON Loki expects (same shape as the Swift app).
+    One 'stream' per finding, plus a 'scan_complete' stream so dashboards can tell
+    'scan ran, all clear' from 'no scan happened'. Keep labels few and fixed."""
+    ts = str(time.time_ns())                      # Loki wants NANOSECONDS, as a string
+    streams = []
+    for f in findings:
+        body = {"title": f["title"], "what": f["what"], "verified": f["verified"]}
+        if include_evidence:                      # off by default: evidence can contain paths/usernames
+            body["evidence"] = f["evidence"]
+        streams.append({
+            "stream": {"app": "avid_doctor", "host": host, "severity": f["severity"], "finding_id": f["id"]},
+            "values": [[ts, json.dumps(body, sort_keys=True)]],
+        })
+    summary = {"findings": len(findings), "high": sum(f["severity"] == "high" for f in findings), "test": is_test}
+    streams.append({
+        "stream": {"app": "avid_doctor", "host": host, "severity": "info", "finding_id": "scan_complete"},
+        "values": [[ts, json.dumps(summary, sort_keys=True)]],
+    })
+    return {"streams": streams}
+
+
+def loki_endpoint(base):
+    """Add the push path. https only (a token is sent), except localhost for testing."""
+    url = base.strip().rstrip("/")
+    if not url.endswith("/loki/api/v1/push"):
+        url += "/loki/api/v1/push"
+    u = urlparse(url)
+    local = u.hostname in ("localhost", "127.0.0.1")
+    if not u.hostname or not (u.scheme == "https" or (u.scheme == "http" and local)):
+        sys.exit("Grafana URL must start with https:// (copy it from your Grafana Cloud Loki details).")
+    return url
+
+
+def push_to_loki(findings, include_evidence=False, is_test=False):
+    """Credentials come from environment variables so they never end up in shell history or git:
+        export GRAFANA_LOKI_URL="https://logs-prod-012.grafana.net"
+        export GRAFANA_LOKI_USER="123456"          (the Loki 'User' number)
+        export GRAFANA_LOKI_TOKEN="glc_..."        (token with logs:write)"""
+    base, user, token = (os.environ.get(k) for k in
+                         ("GRAFANA_LOKI_URL", "GRAFANA_LOKI_USER", "GRAFANA_LOKI_TOKEN"))
+    if not (base and user and token):
+        sys.exit("Set GRAFANA_LOKI_URL, GRAFANA_LOKI_USER and GRAFANA_LOKI_TOKEN first (see --help).")
+    payload = loki_payload(findings, socket.gethostname(), include_evidence, is_test)
+    req = urllib.request.Request(
+        loki_endpoint(base), data=json.dumps(payload).encode(), method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode()})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:      # Loki answers 204 on success
+            print(f"Sent {len(payload['streams'])} stream(s) to Grafana (HTTP {r.status}).")
+    except urllib.error.HTTPError as e:
+        hints = {401: "wrong User ID or token (token needs logs:write)",
+                 403: "wrong User ID or token (token needs logs:write)",
+                 404: "URL not recognised - check it matches your Loki URL",
+                 429: "rate limited - try again in a minute"}
+        sys.exit(f"Grafana push failed: HTTP {e.code} - {hints.get(e.code, e.read()[:120].decode(errors='replace'))}")
+    except urllib.error.URLError as e:
+        sys.exit(f"Grafana push failed: {e.reason} (is this network allowed to reach grafana.net?)")
+
+
 # ----------------------------------------------------------------- main
 def diagnose(bundle, rules):
     findings = []
@@ -145,11 +214,19 @@ def print_report(findings, file_count):
 
 def main():
     ap = argparse.ArgumentParser(description="Plain-language Avid log diagnosis")
-    ap.add_argument("source", help="zip from collect_avid_logs.command, or an unzipped folder")
+    ap.add_argument("source", nargs="?", help="zip from collect_avid_logs.command, or an unzipped folder")
     ap.add_argument("--json", metavar="FILE", help="also write findings to this JSON file")
+    ap.add_argument("--push", action="store_true", help="send findings to Grafana Cloud Loki (needs GRAFANA_LOKI_* env vars)")
+    ap.add_argument("--push-test", action="store_true", help="send only a test ping to Grafana, then exit")
+    ap.add_argument("--include-evidence", action="store_true", help="also send log snippets (may contain file paths/usernames)")
     ap.add_argument("--rules", default=str(HERE / "rules.json"), help="path to rules.json")
     args = ap.parse_args()
 
+    if args.push_test:
+        push_to_loki([], is_test=True)
+        return
+    if not args.source:
+        ap.error("give me the zip or folder to analyze")
     bundle = load_bundle(args.source)
     rules = json.loads(Path(args.rules).read_text())["rules"]
     findings = diagnose(bundle, rules)
@@ -158,6 +235,8 @@ def main():
     if args.json:
         Path(args.json).write_text(json.dumps(findings, indent=2))
         print(f"Saved JSON to {args.json}")
+    if args.push:
+        push_to_loki(findings, include_evidence=args.include_evidence)
     # Exit code 1 if anything serious was found - handy for scripts/alerts later.
     sys.exit(1 if any(f["severity"] == "high" for f in findings) else 0)
 

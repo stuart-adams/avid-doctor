@@ -31,6 +31,29 @@ struct ContentView: View {
                 }
             }
 
+            // Grafana Cloud settings (collapsed by default)
+            DisclosureGroup("Grafana Cloud") {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("Loki URL (https://logs-prod-….grafana.net)", text: $model.grafana.baseURL)
+                    TextField("Loki User ID (number)", text: $model.grafana.userID)
+                    SecureField("API token (saved to Keychain)", text: $model.tokenInput)
+                    Toggle("Send automatically after each scan", isOn: $model.grafana.autoPush)
+                    Toggle("Include log snippets (may contain file paths)", isOn: $model.grafana.includeEvidence)
+                    HStack {
+                        Button("Save") { model.saveGrafana() }
+                        Button("Send test") { model.saveGrafana(); model.sendToGrafana(test: true) }
+                        Button("Send findings") { model.sendToGrafana(test: false) }
+                            .disabled(model.findings.isEmpty)
+                    }
+                    if !model.grafanaStatus.isEmpty {
+                        Text(model.grafanaStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+                .font(.caption)
+                .padding(.top, 4)
+            }
+
             HStack {
                 Button(model.scanning ? "Scanning…" : "Scan now") { model.scan() }
                     .disabled(model.scanning)

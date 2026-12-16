@@ -10,6 +10,11 @@ final class DoctorModel: ObservableObject {
     @Published var lastScan: Date?
     @Published var videoPath: String?
 
+    // Grafana Cloud settings (the token itself lives in the Keychain, not here)
+    @Published var grafana = GrafanaSettings.load()
+    @Published var tokenInput = ""            // what the user is typing; cleared once saved
+    @Published var grafanaStatus = ""
+
     /// The menu bar icon follows the worst finding.
     var symbol: String {
         if scanning { return "arrow.triangle.2.circlepath" }
@@ -31,6 +36,33 @@ final class DoctorModel: ObservableObject {
             findings = result
             lastScan = Date()
             scanning = false
+            if grafana.autoPush { sendToGrafana(test: false) }   // push results automatically if enabled
+        }
+    }
+
+    /// Save settings; the token goes to the Keychain.
+    func saveGrafana() {
+        grafana.save()
+        if !tokenInput.isEmpty {
+            grafanaStatus = Keychain.save(tokenInput) ? "Saved." : "Could not save the token to the Keychain."
+            tokenInput = ""
+        } else {
+            grafanaStatus = "Saved."
+        }
+    }
+
+    /// Send the current findings (or just a test ping) to Grafana Cloud.
+    func sendToGrafana(test: Bool) {
+        let settings = grafana
+        let items = test ? [] : findings
+        grafanaStatus = "Sending…"
+        Task {
+            do {
+                try await LokiPusher.push(findings: items, settings: settings, token: Keychain.load(), isTest: test)
+                grafanaStatus = "Sent at \(Date().formatted(date: .omitted, time: .shortened))."
+            } catch {
+                grafanaStatus = "Failed: \(error.localizedDescription)"
+            }
         }
     }
 
