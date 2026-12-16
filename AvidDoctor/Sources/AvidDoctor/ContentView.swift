@@ -1,0 +1,85 @@
+import SwiftUI
+import AvidDoctorCore
+
+/// The popover that opens from the menu bar icon.
+struct ContentView: View {
+    @ObservedObject var model: DoctorModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Avid Doctor").font(.headline)
+
+            // Headline in plain language
+            Text(headline).font(.subheadline).foregroundStyle(.secondary)
+
+            // Findings list (scrolls if long)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(model.findings) { FindingRow(finding: $0) }
+                }
+            }
+            .frame(maxHeight: 360)
+
+            Divider()
+
+            // Optional video file check
+            HStack {
+                Button("Check a video file…") { model.chooseVideo() }
+                if let p = model.videoPath {
+                    Text((p as NSString).lastPathComponent)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+
+            HStack {
+                Button(model.scanning ? "Scanning…" : "Scan now") { model.scan() }
+                    .disabled(model.scanning)
+                    .keyboardShortcut(.defaultAction)
+                Button("Copy report") { model.copyReport() }
+                    .disabled(model.findings.isEmpty)
+                Spacer()
+                Button("Quit") { NSApplication.shared.terminate(nil) }
+            }
+        }
+        .padding(14)
+        .frame(width: 400)
+    }
+
+    private var headline: String {
+        if model.scanning { return "Reading logs… this can take 10–30 seconds." }
+        guard let when = model.lastScan else { return "Press “Scan now” right after the error happens." }
+        let time = when.formatted(date: .omitted, time: .shortened)
+        if model.findings.isEmpty { return "No known problem found (\(time)). Send the logs so we can add a rule." }
+        return "\(model.findings.count) possible cause(s) found at \(time), most serious first."
+    }
+}
+
+/// One finding: title + What / Why / Try.
+struct FindingRow: View {
+    let finding: Finding
+
+    private var color: Color {
+        switch finding.severity {
+        case "high": return .red
+        case "medium": return .orange
+        default: return .gray
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Circle().fill(color).frame(width: 9, height: 9)
+                Text(finding.title).font(.system(size: 13, weight: .semibold))
+            }
+            Text(finding.what).font(.caption)
+            Text("Why: \(finding.why)").font(.caption).foregroundStyle(.secondary)
+            Text("Try: \(finding.fix)").font(.caption)
+            if !finding.verified {
+                Text("Unconfirmed rule (a guess until checked against real logs)")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)   // lets text wrap instead of cutting off
+    }
+}

@@ -1,0 +1,138 @@
+import Foundation
+
+// MARK: - Data shapes
+
+/// One entry from rules.json (a known problem and how to spot it).
+struct Rule: Codable {
+    let id: String
+    let title: String
+    let severity: String        // "high" | "medium" | "low" | "info"
+    let all: [String]?          // every regex must match somewhere
+    let any: [String]?          // at least one regex must match
+    let files: [String]?        // regexes tested against file NAMES
+    let what: String
+    let why: String
+    let fix: String
+    let verified: Bool
+}
+
+struct RuleFile: Codable { let rules: [Rule] }
+
+/// One problem the app found, ready to show on screen.
+public struct Finding: Codable, Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let severity: String
+    public let what: String
+    public let why: String
+    public let fix: String
+    public let verified: Bool
+    public let evidence: [String]
+}
+
+/// The collected logs: file name -> file text.
+public typealias LogBundle = [String: String]
+
+// MARK: - Engine (a Swift port of avid_doctor.py)
+
+public enum Engine {
+    static let minReadMBps = 150.0     // video read speed below this counts as "slow"
+
+    public static func severityRank(_ s: String) -> Int {
+        ["high": 0, "medium": 1, "low": 2, "info": 3][s] ?? 9
+    }
+
+    /// Load rules.json from inside the app bundle.
+    static func loadRules() throws -> [Rule] {
+        guard let url = Bundle.module.url(forResource: "rules", withExtension: "json") else {
+            throw NSError(domain: "AvidDoctor", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "rules.json missing from app"])
+        }
+        return try JSONDecoder().decode(RuleFile.self, from: Data(contentsOf: url)).rules
+    }
+
+    /// Find the first file containing a regex. Returns (file name, the matching line).
+    static func findFirst(_ pattern: String, in bundle: LogBundle) -> (file: String, line: String)? {
+        // caseInsensitive + anchorsMatchLines = same as Python's re.IGNORECASE | re.MULTILINE
+        guard let rx = try? NSRegularExpression(pattern: pattern,
+                                                options: [.caseInsensitive, .anchorsMatchLines]) else { return nil }
+        for (name, text) in bundle.sorted(by: { $0.key < $1.key }) {
+            let ns = text as NSString
+            guard let m = rx.firstMatch(in: text, options: [],
+                                        range: NSRange(location: 0, length: ns.length)) else { continue }
+            // Show the whole line where the match ENDS (usually the most informative one).
+            let end = min(max(m.range.location + m.range.length - 1, m.range.location), max(ns.length - 1, 0))
+            let line = ns.substring(with: ns.lineRange(for: NSRange(location: end, length: 0)))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return (name, String(line.prefix(220)))
+        }
+        return nil
+    }
+
+    /// Does this rule fire? Returns the evidence lines, or nil if it doesn't.
+    static func check(_ rule: Rule, in bundle: LogBundle) -> [String]? {
+        var evidence: [String] = []
+
+        for pattern in rule.all ?? [] {                       // every one must match
+            guard let hit = findFirst(pattern, in: bundle) else { return nil }
+            evidence.append("\(hit.file): \(hit.line)")
+        }
+        if let anyList = rule.any, !anyList.isEmpty {         // at least one must match
+            let hits = anyList.compactMap { findFirst($0, in: bundle) }
+            guard let first = hits.first else { return nil }
+            evidence.append("\(first.file): \(first.line)")
+        }
+        if let fileList = rule.files, !fileList.isEmpty {     // a file NAME must match
+            let names = bundle.keys.sorted().filter { name in
+                fileList.contains { name.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+            }
+            guard let first = names.first else { return nil }
+            evidence.append("\(names.count) file(s), e.g. \(first)")
+        }
+        return evidence.isEmpty ? nil : evidence
+    }
+
+    /// Custom check: video read speed from the dd test line, e.g. "(2600000000 bytes/sec)".
+    static func checkReadSpeed(in bundle: LogBundle) -> Finding? {
+        let pattern = #"\((\d+) bytes/sec\)"#
+        guard let hit = findFirst(pattern, in: bundle),
+              let rx = try? NSRegularExpression(pattern: pattern),
+              let m = rx.firstMatch(in: hit.line, options: [], range: NSRange(location: 0, length: (hit.line as NSString).length)),
+              let bytes = Double((hit.line as NSString).substring(with: m.range(at: 1)))
+        else { return nil }
+        let mbps = bytes / 1_000_000
+        if mbps >= minReadMBps { return nil }
+        return Finding(id: "slow_video_read", title: "The video file reads slowly", severity: "high",
+                       what: "The test read the video at only \(Int(mbps)) MB/s.",
+                       why: "Video playback needs fast, steady reads. A slow drive or a busy scanner causes lag and engine stops.",
+                       fix: "Move the video to the fastest local drive (internal SSD) and retest.",
+                       verified: false, evidence: ["\(hit.file): \(hit.line)"])
+    }
+
+    /// Run every rule over the logs; most serious findings first.
+    static func diagnose(bundle: LogBundle, rules: [Rule]) -> [Finding] {
+        var findings: [Finding] = rules.compactMap { r in
+            guard let ev = check(r, in: bundle) else { return nil }
+            return Finding(id: r.id, title: r.title, severity: r.severity, what: r.what,
+                           why: r.why, fix: r.fix, verified: r.verified, evidence: ev)
+        }
+        if let slow = checkReadSpeed(in: bundle) { findings.append(slow) }
+        return findings.sorted { severityRank($0.severity) < severityRank($1.severity) }
+    }
+
+    /// Public entry point for the app: diagnose with the bundled rules.
+    public static func diagnose(bundle: LogBundle) -> [Finding] {
+        diagnose(bundle: bundle, rules: (try? loadRules()) ?? [])
+    }
+
+    /// Plain-text report (used by the "Copy report" button).
+    public static func report(_ findings: [Finding]) -> String {
+        if findings.isEmpty { return "No known problem pattern found." }
+        return findings.enumerated().map { i, f in
+            var s = "\(i + 1). [\(f.severity.uppercased())] \(f.title)\n   What: \(f.what)\n   Why:  \(f.why)\n   Try:  \(f.fix)"
+            for e in f.evidence { s += "\n   Proof: \(e)" }
+            if !f.verified { s += "\n   (rule is still a guess, not yet confirmed against real logs)" }
+            return s
+        }.joined(separator: "\n\n")
+    }
+}
