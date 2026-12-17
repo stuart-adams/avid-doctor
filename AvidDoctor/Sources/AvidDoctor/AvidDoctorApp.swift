@@ -83,7 +83,13 @@ final class DoctorModel: ObservableObject {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.message = "Pick the video file used in the Pro Tools session"
-        if panel.runModal() == .OK { videoPath = panel.url?.path }
+        // A menu bar app has no Dock icon, so macOS won't bring its windows forward on its own.
+        // Without this line the file picker can open hidden behind other windows (looks like "nothing happened").
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK {
+            videoPath = panel.url?.path
+            scan()          // run the check right away so you see the result without another click
+        }
     }
 
     func copyReport() {
