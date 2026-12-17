@@ -175,6 +175,72 @@ public enum Engine {
         diagnose(bundle: bundle, rules: (try? loadRules()) ?? [])
     }
 
+    /// "What's going on" in everyday words. Unlike `summary`, this does NOT need a problem to be found:
+    /// it counts what is actually in the logs and describes it, one bullet per topic.
+    public static func narrative(_ bundle: LogBundle) -> [String] {
+        var out: [String] = []
+
+        // --- Pro Tools sessions: how many, when was the last, did they end cleanly?
+        let traces = bundle.filter { $0.key.hasPrefix("logs/pro_tools_traces/") }
+        if traces.isEmpty {
+            out.append("I couldn't find any Pro Tools session logs, so I can't say how Pro Tools has been behaving.")
+        } else {
+            let clean = traces.values.filter { $0.contains("DigiTrace Log Complete") }.count
+            let bad = traces.count - clean
+            var s = "Pro Tools: I read its last \(traces.count) sessions. \(clean) ended normally"
+            s += bad == 0 ? "." : ", \(bad) did not (a crash, a force-quit, a power loss, or a session still open)."
+            // The newest file name holds its start time, e.g. Pro_Tools_2026_12_03_22_49_26.txt
+            if let newest = traces.keys.max(),
+               let rx = try? NSRegularExpression(pattern: #"Pro_Tools_(\d{4})_(\d\d)_(\d\d)_(\d\d)_(\d\d)_(\d\d)"#),
+               let m = rx.firstMatch(in: newest, range: NSRange(location: 0, length: (newest as NSString).length)) {
+                let n = (1...6).map { Int((newest as NSString).substring(with: m.range(at: $0))) ?? 0 }
+                let parts = DateComponents(year: n[0], month: n[1], day: n[2], hour: n[3], minute: n[4], second: n[5])
+                if let d = Calendar.current.date(from: parts) {
+                    s += " The most recent one started \(d.formatted(date: .abbreviated, time: .shortened))."
+                }
+            }
+            out.append(s)
+        }
+
+        // --- Counting known trouble signs across ALL the logs
+        let license = countMatches("missing PACE authorization", in: bundle).0
+        let unmount = countMatches("Handle unmounting Volume", in: bundle).0
+        if license > 0 { out.append("The iLok license went missing \(license) time(s), and Pro Tools warned it would close.") }
+        if unmount > 0 { out.append("An external drive was unplugged or dropped out \(unmount) time(s) while Pro Tools was running.") }
+        let audio = countMatches("HL domain performance error", in: bundle).0
+        if audio > 0 { out.append("macOS reported the audio engine falling behind \(audio) time(s). The Mac was struggling to keep up.") }
+        let loop = countMatches("failed to generate prod def", in: bundle).0
+        if loop > 0 { out.append("Avid Link tried a software update check and failed \(loop) times. It keeps retrying.") }
+        else { out.append("Avid Link looks quiet: no repeated failures.") }
+        let ave = countMatches("-22004|Video Engine stopped unexpectedly", in: bundle).0
+        out.append(ave > 0 ? "The video engine error (-22004) appears \(ave) time(s) in these logs."
+                           : "The video engine error (-22004) does not appear in any log I read. It may have happened before these logs, or not been recorded.")
+
+        // --- This Mac: crashes, security software, disk space
+        let crashes = bundle.keys.filter { $0.hasPrefix("crashes/") }.count
+        out.append(crashes == 0 ? "No macOS crash reports for Avid software." : "macOS saved \(crashes) crash report(s) for Avid software.")
+
+        if let info = bundle["System_Info.txt"] {
+            // Security tools: take the text under that header and pick out known product names
+            if let r = info.range(of: "=== Security / management tools running ===") {
+                let rest = info[r.upperBound...]
+                let block = rest.components(separatedBy: "\n===").first ?? ""
+                if let rx = try? NSRegularExpression(pattern: Collector.securityWords, options: .caseInsensitive) {
+                    let ns = block as NSString
+                    let names = Set(rx.matches(in: block, range: NSRange(location: 0, length: ns.length))
+                        .map { ns.substring(with: $0.range).lowercased() })
+                    if !names.isEmpty { out.append("Security/management software is running on this Mac: \(names.sorted().joined(separator: ", ")).") }
+                }
+            }
+            // Disk space: the % on the line for the main data volume
+            if let line = info.components(separatedBy: "\n").first(where: { $0.contains("/System/Volumes/Data") }),
+               let pct = line.range(of: #"\d+%"#, options: .regularExpression) {
+                out.append("The Mac's main drive is \(line[pct]) full.")
+            }
+        }
+        return out
+    }
+
     /// A short "story" in everyday words that ties the findings together.
     /// It looks at WHICH findings fired (by id) and writes one sentence per theme.
     public static func summary(_ findings: [Finding]) -> String {

@@ -126,7 +126,8 @@ public struct Collector {
         // ---- 4. Unified log, last hour (system-level events Avid's own logs never show)
         let unified = Self.run("/usr/bin/log", [
             "show", "--last", "1h", "--style", "compact", "--predicate",
-            "process CONTAINS[c] \"Avid\" OR process CONTAINS[c] \"Pro Tools\" OR process CONTAINS[c] \"VideoEngine\" OR eventMessage CONTAINS[c] \"Avid\""])
+            // The NOT part stops this app from matching its own log lines ("AvidDoctor").
+            "(process CONTAINS[c] \"Avid\" OR process CONTAINS[c] \"Pro Tools\" OR process CONTAINS[c] \"VideoEngine\" OR eventMessage CONTAINS[c] \"Avid\") AND NOT process CONTAINS[c] \"AvidDoctor\" AND NOT eventMessage CONTAINS[c] \"AvidDoctor\""])
         bundle["unified_log_avid_1h.txt"] = unified
         let entries = unified.split(whereSeparator: \.isNewline).filter {
             !$0.hasPrefix("Timestamp") && !$0.hasPrefix("Filtering") && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -177,7 +178,8 @@ public struct Collector {
     static func classify(_ url: URL) -> Kind? {
         let n = url.lastPathComponent
         if n.range(of: #"^Pro_Tools_\d{4}_\d\d_\d\d_[\d_]+\.txt$"#, options: .regularExpression) != nil { return .traces }
-        if n.range(of: #"^\d+_[A-Za-z]{3}_\d{4}_[\d-]+\.log$"#, options: .regularExpression) != nil { return .appMan }
+        // Real names look like "16 Dec 2026 18-42-03.log" (spaces), so accept spaces or underscores.
+        if n.range(of: #"^\d+[ _][A-Za-z]{3}[ _]\d{4}[ _][\d-]+\.log$"#, options: .regularExpression) != nil { return .appMan }
         if url.path.contains("/Logs/Avid/") { return .other }
         return nil
     }

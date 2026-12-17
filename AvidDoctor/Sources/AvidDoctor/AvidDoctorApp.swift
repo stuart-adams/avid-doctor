@@ -10,6 +10,7 @@ final class DoctorModel: ObservableObject {
     @Published var lastScan: Date?
     @Published var videoPath: String?
     @Published var sources: [SourceReport] = []     // proof of what the last scan actually read
+    @Published var narrative: [String] = []         // plain-language "what's going on" bullets
 
     // Grafana Cloud settings (the token itself lives in the Keychain, not here)
     @Published var grafana = GrafanaSettings.load()
@@ -36,12 +37,14 @@ final class DoctorModel: ObservableObject {
         scanning = true
         let path = videoPath
         Task {
-            let result = await Task.detached { () -> ([Finding], [SourceReport]) in
+            let result = await Task.detached { () -> ([Finding], [SourceReport], [String]) in
                 let collected = Collector().collect(videoPath: path)
-                return (Engine.diagnose(bundle: collected.bundle), collected.sources)
+                return (Engine.diagnose(bundle: collected.bundle), collected.sources,
+                        Engine.narrative(collected.bundle))
             }.value
             findings = result.0
             sources = result.1
+            narrative = result.2
             lastScan = Date()
             scanning = false
             if grafana.autoPush { sendToGrafana(test: false) }   // push results automatically if enabled
@@ -85,7 +88,8 @@ final class DoctorModel: ObservableObject {
 
     func copyReport() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(Engine.report(findings), forType: .string)
+        let story = "What's going on:\n" + narrative.map { "• " + $0 }.joined(separator: "\n") + "\n\n"
+        NSPasteboard.general.setString(story + Engine.report(findings), forType: .string)
     }
 }
 

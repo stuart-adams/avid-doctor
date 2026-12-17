@@ -4,7 +4,7 @@ import AvidDoctorCore
 /// The popover that opens from the menu bar icon.
 struct ContentView: View {
     @ObservedObject var model: DoctorModel
-    @State private var showSources = true
+    @State private var showSources = false     // proof panel starts collapsed; the plain-language story comes first
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -13,13 +13,21 @@ struct ContentView: View {
             // Headline in plain language
             Text(headline).font(.subheadline).foregroundStyle(.secondary)
 
-            // Plain-English summary of everything found (one sentence per theme)
-            if !model.findings.isEmpty {
-                Text(Engine.summary(model.findings))
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(8)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            // "What's going on": plain-language facts from the logs, shown even when no problem is found
+            if !model.narrative.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("What's going on").font(.system(size: 12, weight: .semibold))
+                    ForEach(model.narrative, id: \.self) { line in
+                        Text("• " + line).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !model.findings.isEmpty {
+                        Divider()
+                        Text(Engine.summary(model.findings)).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
             }
 
             // Findings list (scrolls if long)
@@ -97,7 +105,7 @@ struct ContentView: View {
         if model.scanning { return "Reading logs… this can take 10–30 seconds." }
         guard let when = model.lastScan else { return "Press “Scan now” right after the error happens." }
         let time = when.formatted(date: .omitted, time: .shortened)
-        if model.findings.isEmpty { return "No known problem found (\(time)). Send the logs so we can add a rule." }
+        if model.findings.isEmpty { return "No known problem pattern matched (\(time)). Here's what the logs show:" }
         return "\(model.findings.count) possible cause(s) found at \(time), most serious first."
     }
 }
