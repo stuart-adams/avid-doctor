@@ -33,24 +33,54 @@ MIN_READ_MB_S = 150                               # video read speed below this 
 
 # ----------------------------------------------------------------- loading
 def load_bundle(path):
-    """Read every file into a dict: {file name: text}. Zips are read in memory,
-    never extracted, because logs come from other machines."""
+    """Read every file. Returns (texts, mtimes): {file name: text} and {file name: last-modified epoch}.
+    Zips are read in memory, never extracted, because logs come from other machines."""
     p = Path(path)
-    bundle = {}
+    bundle, mtimes = {}, {}
     if p.is_file() and zipfile.is_zipfile(p):
         with zipfile.ZipFile(p) as z:
             for info in z.infolist():
                 if not info.is_dir():
                     with z.open(info) as f:
                         bundle[info.filename] = f.read(MAX_BYTES).decode("utf-8", "replace")
+                    mtimes[info.filename] = time.mktime(info.date_time + (0, 0, -1))
     elif p.is_dir():
         for f in p.rglob("*"):
             if f.is_file():
                 with open(f, "rb") as fh:
                     bundle[str(f.relative_to(p))] = fh.read(MAX_BYTES).decode("utf-8", "replace")
+                mtimes[str(f.relative_to(p))] = f.stat().st_mtime
     else:
         sys.exit(f"Can't read '{path}' - give me the zip or the folder.")
-    return bundle
+    return bundle, mtimes
+
+
+# ----------------------------------------------------------------- 'resolved' baseline
+# "Mark resolved" saves the current time. Later scans ignore files older than that, so old
+# crash reports and logs stop showing up. If a NEW problem appears afterwards, it shows up fresh.
+STATE_FILE = Path.home() / ".avid_doctor_state.json"
+
+
+def get_baseline():
+    try:
+        return json.loads(STATE_FILE.read_text()).get("resolved_at")
+    except (OSError, ValueError):
+        return None
+
+
+def set_baseline(when):
+    if when is None:
+        STATE_FILE.unlink(missing_ok=True)
+    else:
+        STATE_FILE.write_text(json.dumps({"resolved_at": when}))
+
+
+def drop_old_files(bundle, mtimes, baseline):
+    """Remove files last modified before the baseline. Returns how many were ignored."""
+    old = [n for n in bundle if mtimes.get(n, baseline) < baseline]
+    for n in old:
+        del bundle[n]
+    return len(old)
 
 
 # ----------------------------------------------------------------- matching
@@ -193,10 +223,10 @@ def diagnose(bundle, rules):
     return findings
 
 
-def print_report(findings, file_count):
+def print_report(findings, file_count, baseline=None):
     print(f"\nScanned {file_count} files.\n")
     if not findings:
-        print("No known problem pattern found.")
+        print("No known problem pattern found." + (" Nothing new since you marked it resolved - looks fixed." if baseline else ""))
         print("That doesn't mean it's fine - send the zip over so we can add a rule for it.\n")
         return
     icons = {"high": "[HIGH]  ", "medium": "[MEDIUM]", "low": "[LOW]   ", "info": "[INFO]  "}
@@ -219,18 +249,34 @@ def main():
     ap.add_argument("--push", action="store_true", help="send findings to Grafana Cloud Loki (needs GRAFANA_LOKI_* env vars)")
     ap.add_argument("--push-test", action="store_true", help="send only a test ping to Grafana, then exit")
     ap.add_argument("--include-evidence", action="store_true", help="also send log snippets (may contain file paths/usernames)")
+    ap.add_argument("--mark-resolved", action="store_true",
+                    help="record 'fixed as of now': future scans ignore older logs and crash reports")
+    ap.add_argument("--reset-resolved", action="store_true", help="forget the resolved marker; scan everything again")
     ap.add_argument("--rules", default=str(HERE / "rules.json"), help="path to rules.json")
     args = ap.parse_args()
 
     if args.push_test:
         push_to_loki([], is_test=True)
         return
+    if args.mark_resolved:
+        set_baseline(time.time())
+        print("Marked resolved. Scans from now on ignore logs and crash reports older than this moment.")
+        return
+    if args.reset_resolved:
+        set_baseline(None)
+        print("Resolved marker cleared. Scans will look at everything again.")
+        return
     if not args.source:
         ap.error("give me the zip or folder to analyze")
-    bundle = load_bundle(args.source)
+    bundle, mtimes = load_bundle(args.source)
+    baseline = get_baseline()
+    ignored = drop_old_files(bundle, mtimes, baseline) if baseline else 0
+    if baseline:
+        when = time.strftime("%b %d %H:%M", time.localtime(baseline))
+        print(f"\nMarked resolved at {when}: ignoring {ignored} older file(s).")
     rules = json.loads(Path(args.rules).read_text())["rules"]
     findings = diagnose(bundle, rules)
-    print_report(findings, len(bundle))
+    print_report(findings, len(bundle), baseline)
 
     if args.json:
         Path(args.json).write_text(json.dumps(findings, indent=2))

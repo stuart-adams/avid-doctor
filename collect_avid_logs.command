@@ -16,16 +16,17 @@ WORK="$HOME/Desktop/Avid_Logs_$STAMP"             # temp folder we build up
 mkdir -p "$WORK/logs" "$WORK/crashes"
 
 # ---------------------------------------------------------------- 1. Avid logs
-# Standard Avid log folders (user + system level).
-cp -R "$HOME/Library/Logs/Avid" "$WORK/logs/user_Avid" 2>/dev/null
-cp -R "/Library/Logs/Avid"      "$WORK/logs/system_Avid" 2>/dev/null
+# Standard Avid log folders (user + system level). cp -p keeps original file dates,
+# which 'avid_doctor.py --mark-resolved' relies on.
+cp -Rp "$HOME/Library/Logs/Avid" "$WORK/logs/user_Avid" 2>/dev/null
+cp -Rp "/Library/Logs/Avid"     "$WORK/logs/system_Avid" 2>/dev/null
 
 # ---------------------------------------------------------------- 2. Crash reports
 # Copy any crash report whose filename mentions Avid / Pro Tools / AVE / VideoEngine.
 for DIR in "$HOME/Library/Logs/DiagnosticReports" "/Library/Logs/DiagnosticReports"; do
   find "$DIR" -type f \( -iname "*avid*" -o -iname "*pro*tools*" \
        -o -iname "*AVE*" -o -iname "*VideoEngine*" \) \
-       -exec cp {} "$WORK/crashes/" \; 2>/dev/null
+       -exec cp -p {} "$WORK/crashes/" \; 2>/dev/null
 done
 
 # ---------------------------------------------------------------- 3. File discovery
