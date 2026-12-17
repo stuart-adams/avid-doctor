@@ -175,10 +175,54 @@ public enum Engine {
         diagnose(bundle: bundle, rules: (try? loadRules()) ?? [])
     }
 
+    /// A short "story" in everyday words that ties the findings together.
+    /// It looks at WHICH findings fired (by id) and writes one sentence per theme.
+    public static func summary(_ findings: [Finding]) -> String {
+        if findings.isEmpty { return "" }
+        let ids = Set(findings.map { $0.id })      // a Set makes "is this id present?" quick
+        var lines: [String] = []
+
+        // Theme 1: Pro Tools itself quit unexpectedly
+        if ids.contains("pt_ended_abnormally") {
+            lines.append("Pro Tools closed unexpectedly (crash, force-quit or power loss) at least once.")
+        }
+        // Theme 2: USB trouble (the iLok and a drive vanishing together is the strongest clue)
+        if ids.contains("usb_dropout_pattern") {
+            lines.append("Your iLok license and an external drive disappeared at the same moment. That usually means a USB port, hub or power-saving problem, not a faulty iLok or drive.")
+        } else if ids.contains("lost_license") {
+            lines.append("Pro Tools briefly lost its license. Check the iLok connection.")
+        } else if ids.contains("drive_disconnected") {
+            lines.append("A drive disconnected while Pro Tools was running.")
+        }
+        // Theme 3: video / storage
+        if ids.contains("ave_stopped") {
+            lines.append("The video engine stopped. That is a symptom, so the other items below are the likely causes.")
+        }
+        if ids.contains("network_storage") || ids.contains("slow_video_read") {
+            lines.append("The video file is being read too slowly or from a network drive. Copy it to the Mac's internal drive.")
+        }
+        // Theme 4: IT / security software
+        if ids.contains("security_agent_running") || ids.contains("security_agent_recent_install") {
+            lines.append("Security software is active and may be scanning your video as it plays. Ask IT for exclusions.")
+        }
+        // Theme 5: general machine health
+        if ids.contains("audio_overload") {
+            lines.append("The audio engine missed its deadlines, so the computer was struggling to keep up.")
+        }
+        if ids.contains("avid_link_loop") {
+            lines.append("Avid Link is stuck retrying a failed update all day, which keeps the Mac busy.")
+        }
+        if ids.contains("disk_nearly_full") {
+            lines.append("The Mac's drive is almost full, which slows playback.")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// Plain-text report (used by the "Copy report" button).
     public static func report(_ findings: [Finding]) -> String {
         if findings.isEmpty { return "No known problem pattern found." }
-        return findings.enumerated().map { i, f in
+        let story = "In plain English:\n" + summary(findings) + "\n\nDetails:\n\n"
+        return story + findings.enumerated().map { i, f in
             var s = "\(i + 1). [\(f.severity.uppercased())] \(f.title)\n   What: \(f.what)\n   Why:  \(f.why)\n   Try:  \(f.fix)"
             for e in f.evidence { s += "\n   Proof: \(e)" }
             if !f.verified { s += "\n   (rule is still a guess, not yet confirmed against real logs)" }

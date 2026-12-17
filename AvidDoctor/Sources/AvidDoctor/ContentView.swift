@@ -13,6 +13,15 @@ struct ContentView: View {
             // Headline in plain language
             Text(headline).font(.subheadline).foregroundStyle(.secondary)
 
+            // Plain-English summary of everything found (one sentence per theme)
+            if !model.findings.isEmpty {
+                Text(Engine.summary(model.findings))
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(8)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            }
+
             // Findings list (scrolls if long)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
