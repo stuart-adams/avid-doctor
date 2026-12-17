@@ -46,7 +46,7 @@ def load_bundle(path):
                     mtimes[info.filename] = time.mktime(info.date_time + (0, 0, -1))
     elif p.is_dir():
         for f in p.rglob("*"):
-            if f.is_file():
+            if f.is_file() and not f.name.startswith("."):
                 with open(f, "rb") as fh:
                     bundle[str(f.relative_to(p))] = fh.read(MAX_BYTES).decode("utf-8", "replace")
                 mtimes[str(f.relative_to(p))] = f.stat().st_mtime
@@ -99,6 +99,18 @@ def find_first(pattern, bundle):
     return None
 
 
+def count_matches(pattern, bundle):
+    """How many times does a regex match across all files? Returns (total, first file with a hit)."""
+    rx = re.compile(pattern, re.IGNORECASE | re.MULTILINE)
+    total, first = 0, None
+    for name, text in sorted(bundle.items()):
+        n = sum(1 for _ in rx.finditer(text))
+        if n and first is None:
+            first = name
+        total += n
+    return total, first
+
+
 def check_rule(rule, bundle):
     """Return a list of evidence strings if the rule fires, or None if it doesn't."""
     evidence = []
@@ -116,6 +128,28 @@ def check_rule(rule, bundle):
         if not hits:
             return None
         evidence.append(f"{hits[0][0]}: {hits[0][1]}")
+
+    # 'count': a pattern must appear at least N times (catches loops that repeat forever)
+    for c in rule.get("count", []):
+        total, first = count_matches(c["pattern"], bundle)
+        if total < c["at_least"]:
+            return None
+        evidence.append(f"{total} matches, first in {first}")
+
+    # 'files_lacking': file NAME matches but its TEXT lacks a pattern (e.g. a log with no clean-ending marker)
+    fl = rule.get("files_lacking")
+    if fl:
+        bad = []
+        for name in sorted(bundle):
+            if re.search(fl["name"], name, re.I) and not re.search(fl["text"], bundle[name], re.I):
+                last = ""
+                if fl.get("last_match"):
+                    found = re.findall(fl["last_match"], bundle[name])
+                    last = f"  (last clock time in log: {found[-1]})" if found else ""
+                bad.append(f"{name}{last}")
+        if not bad:
+            return None
+        evidence.extend(bad[:5])
 
     # 'files': at least one file NAME must match (e.g. a crash report exists)
     if rule.get("files"):
@@ -223,6 +257,49 @@ def diagnose(bundle, rules):
     return findings
 
 
+def describe_sources(bundle, mtimes):
+    """Group files into human-readable sources so the report can PROVE what was read."""
+    kinds = [
+        ("Pro Tools session traces", r"Pro_Tools_\d{4}_\d\d_\d\d_[\d_]+\.txt$"),
+        ("Avid Link / Application Manager logs", r"\d+_[A-Za-z]{3}_\d{4}_[\d-]+\.log$"),
+        ("Crash reports", r"(^|/)crashes/"),
+        ("Unified (system) log", r"unified_log"),
+        ("System info", r"System_Info"),
+        ("Collector notes (where files were found)", r"paths_found"),
+    ]
+    groups = {}
+    for name in bundle:
+        label = next((k for k, rx in kinds if re.search(rx, name, re.I)), "Other files")
+        groups.setdefault(label, []).append(name)
+    rows = []
+    for label, names in sorted(groups.items()):
+        names.sort(key=lambda n: (mtimes.get(n, 0), n))
+        newest = names[-1]
+        lines = [l for l in bundle[newest].splitlines() if l.strip()]
+        sample = lines[-1].strip()[:110] if lines else "(empty file)"
+        span = ""
+        if mtimes.get(names[0]):
+            fmt = lambda t: time.strftime("%b %d %H:%M", time.localtime(t))
+            span = f"{fmt(mtimes[names[0]])} -> {fmt(mtimes[newest])}"
+        rows.append((label, len(names), span, newest, sample))
+    return rows
+
+
+def print_sources(bundle, mtimes):
+    print("What I read:")
+    rows = describe_sources(bundle, mtimes)
+    if not rows:
+        print("  NOTHING - no log files were found. This scan proves nothing; check the folder/zip.")
+    for label, n, span, newest, sample in rows:
+        print(f"  [OK] {label}: {n} file(s) {span}")
+        print(f"       newest: {newest}")
+        print(f"       last line: {sample}")
+    names = " ".join(bundle)
+    if not re.search(r"Pro_Tools_\d{4}_", names):
+        print("  [!] No Pro Tools session traces here - I can't see Pro Tools' own log, so crashes won't be detected.")
+    print()
+
+
 def print_report(findings, file_count, baseline=None):
     print(f"\nScanned {file_count} files.\n")
     if not findings:
@@ -276,6 +353,7 @@ def main():
         print(f"\nMarked resolved at {when}: ignoring {ignored} older file(s).")
     rules = json.loads(Path(args.rules).read_text())["rules"]
     findings = diagnose(bundle, rules)
+    print_sources(bundle, mtimes)
     print_report(findings, len(bundle), baseline)
 
     if args.json:

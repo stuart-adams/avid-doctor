@@ -16,10 +16,44 @@ WORK="$HOME/Desktop/Avid_Logs_$STAMP"             # temp folder we build up
 mkdir -p "$WORK/logs" "$WORK/crashes"
 
 # ---------------------------------------------------------------- 1. Avid logs
-# Standard Avid log folders (user + system level). cp -p keeps original file dates,
-# which 'avid_doctor.py --mark-resolved' relies on.
-cp -Rp "$HOME/Library/Logs/Avid" "$WORK/logs/user_Avid" 2>/dev/null
-cp -Rp "/Library/Logs/Avid"     "$WORK/logs/system_Avid" 2>/dev/null
+# Real logs are BIG (Pro Tools session traces ~5 MB, Avid Link logs ~10 MB each), so:
+#   - take only the newest few of each kind
+#   - for files over 3.5 MB keep the first 50 KB (version info) + the last 3 MB (the recent events)
+#   - keep each file's ORIGINAL date (touch -r), which --mark-resolved relies on
+#   - write paths_found.txt so we learn where this Mac really keeps them
+copy_trimmed() {            # $1 = source file, $2 = destination folder inside the zip
+  local src="$1" dst="$2" name size
+  name=$(basename "$src")
+  mkdir -p "$dst"
+  grep -qxF "$src" "$WORK/paths_found.txt" 2>/dev/null && return   # already copied via another search
+  size=$(wc -c < "$src" 2>/dev/null | tr -d ' ')
+  if [ "${size:-0}" -gt 3500000 ]; then
+    { head -c 50000 "$src"; printf '\n[... middle of large file removed by collector ...]\n'; tail -c 3000000 "$src"; } > "$dst/$name" 2>/dev/null
+  else
+    cp "$src" "$dst/$name" 2>/dev/null
+  fi
+  touch -r "$src" "$dst/$name" 2>/dev/null
+  echo "$src" >> "$WORK/paths_found.txt"
+}
+
+newest() {                  # $1 = how many, rest = find arguments. Prints newest files first.
+  local n="$1"; shift
+  find "$@" -type f -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -"$n"
+}
+
+ROOTS=("$HOME/Library/Logs" "$HOME/Library/Application Support/Avid" "/Library/Logs" "/Library/Application Support/Avid")
+
+# Pro Tools session traces:  Pro_Tools_2026_07_28_08_32_58.txt
+newest 12 "${ROOTS[@]}" -maxdepth 6 -name 'Pro_Tools_20*.txt' | while IFS= read -r f; do
+  copy_trimmed "$f" "$WORK/logs/pro_tools_traces"; done
+
+# Avid Link / Application Manager logs:  16_Dec_2026_14-41-34.log
+newest 6 "${ROOTS[@]}" -maxdepth 6 -name '*_20[0-9][0-9]_[0-9][0-9]-[0-9][0-9]-[0-9][0-9].log' | while IFS= read -r f; do
+  copy_trimmed "$f" "$WORK/logs/avid_link"; done
+
+# Anything else in the standard Avid log folders (newest 30)
+newest 30 "$HOME/Library/Logs/Avid" "/Library/Logs/Avid" | while IFS= read -r f; do
+  copy_trimmed "$f" "$WORK/logs/other_Avid"; done
 
 # ---------------------------------------------------------------- 2. Crash reports
 # Copy any crash report whose filename mentions Avid / Pro Tools / AVE / VideoEngine.
