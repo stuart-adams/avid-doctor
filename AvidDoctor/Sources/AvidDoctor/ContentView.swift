@@ -4,6 +4,7 @@ import AvidDoctorCore
 /// The popover that opens from the menu bar icon.
 struct ContentView: View {
     @ObservedObject var model: DoctorModel
+    @State private var showSources = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -19,6 +20,21 @@ struct ContentView: View {
                 }
             }
             .frame(maxHeight: 360)
+
+            // Proof the app really sees the logs (and a loud warning when it can't)
+            if model.blind {
+                Text("⚠️ I can't see Pro Tools' own log, so a clean result means nothing. Check the list below (this app may need Full Disk Access).")
+                    .font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            if !model.sources.isEmpty {
+                DisclosureGroup("What I read (\(model.sources.filter { $0.status == .ok }.count) of \(model.sources.count) sources)",
+                                isExpanded: $showSources) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(model.sources) { SourceRow(source: $0) }
+                    }
+                    .padding(.top, 4)
+                }
+            }
 
             Divider()
 
@@ -104,5 +120,34 @@ struct FindingRow: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)   // lets text wrap instead of cutting off
+    }
+}
+
+/// One line of "What I read": a status icon, what/where, and the last line of the newest file as proof.
+struct SourceRow: View {
+    let source: SourceReport
+
+    private var icon: (name: String, color: Color) {
+        switch source.status {
+        case .ok: return ("checkmark.circle.fill", .green)
+        case .empty: return ("circle.dashed", .gray)
+        case .missing: return ("questionmark.circle", .gray)
+        case .noPermission: return ("lock.fill", .red)
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: icon.name).foregroundStyle(icon.color).font(.caption)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(source.name).font(.system(size: 11, weight: .semibold))
+                Text(source.path).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(source.detail).font(.caption2)
+                if let sample = source.sample {
+                    Text("last line: \(sample)").font(.caption2).foregroundStyle(.tertiary).lineLimit(2)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

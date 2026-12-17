@@ -57,4 +57,33 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(values[0][0], "1700000000000000000")                  // nanosecond timestamp
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("jordan"))  // evidence not sent by default
     }
+
+    // MARK: Rules built from real Pro Tools / Avid Link logs
+
+    func testSessionWithoutEndMarkerIsFlaggedButCleanOneIsNot() {
+        let bundle: LogBundle = [
+            "logs/pro_tools_traces/Pro_Tools_2026_07_28_08_32_58.txt": "start\nLocal wall clock:  7/28/2026 12:17:09\n",
+            "logs/pro_tools_traces/Pro_Tools_2026_07_29_08_10_07.txt": "start\n *** DigiTrace Log Complete ***\n",
+        ]
+        let f = Engine.diagnose(bundle: bundle).first { $0.id == "pt_ended_abnormally" }
+        XCTAssertNotNil(f)
+        XCTAssertEqual(f?.evidence.count, 1)                        // only the crashed one
+        XCTAssertTrue(f?.evidence.first?.contains("07_28") == true)
+    }
+
+    func testLicenseLossAndAudioOverload() {
+        let bundle: LogBundle = ["a.txt": """
+            Alert: Error, missing PACE authorization for "Pro Tools".
+            HL domain performance error -9173, thread name: com.apple.audio.IOThread.client
+            """]
+        let ids = Set(Engine.diagnose(bundle: bundle).map(\.id))
+        XCTAssertTrue(ids.contains("lost_license"))
+        XCTAssertTrue(ids.contains("audio_overload"))
+    }
+
+    func testAvidLinkLoopNeedsManyRepeats() {
+        let line = "debug,16-Dec-26 16:46:06,FNCMiddleware Thread,ParseUpdateInfo:: failed to generate prod def\n"
+        XCTAssertFalse(Engine.diagnose(bundle: ["a.log": String(repeating: line, count: 5)]).contains { $0.id == "avid_link_loop" })
+        XCTAssertTrue(Engine.diagnose(bundle: ["a.log": String(repeating: line, count: 150)]).contains { $0.id == "avid_link_loop" })
+    }
 }

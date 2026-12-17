@@ -10,10 +10,20 @@ struct Rule: Codable {
     let all: [String]?          // every regex must match somewhere
     let any: [String]?          // at least one regex must match
     let files: [String]?        // regexes tested against file NAMES
+    let count: [CountCondition]?          // pattern must appear at least N times (loops)
+    let files_lacking: FilesLacking?      // file name matches but its text lacks a pattern
     let what: String
     let why: String
     let fix: String
     let verified: Bool
+}
+
+struct CountCondition: Codable { let pattern: String; let at_least: Int }
+
+struct FilesLacking: Codable {
+    let name: String            // regex for the file NAME
+    let text: String            // regex that must be ABSENT from the text
+    let last_match: String?     // optional: show the last match of this regex as extra proof
 }
 
 struct RuleFile: Codable { let rules: [Rule] }
@@ -69,6 +79,27 @@ public enum Engine {
         return nil
     }
 
+    /// Count regex matches across all files; also returns the first file that had one.
+    static func countMatches(_ pattern: String, in bundle: LogBundle) -> (Int, String?) {
+        guard let rx = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .anchorsMatchLines]) else { return (0, nil) }
+        var total = 0
+        var first: String?
+        for (name, text) in bundle.sorted(by: { $0.key < $1.key }) {
+            let n = rx.numberOfMatches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
+            if n > 0 && first == nil { first = name }
+            total += n
+        }
+        return (total, first)
+    }
+
+    /// Text of capture group 1 from the LAST match of a regex (nil if none).
+    static func lastCapture(_ pattern: String, in text: String) -> String? {
+        guard let rx = try? NSRegularExpression(pattern: pattern),
+              let m = rx.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length)).last,
+              m.numberOfRanges > 1 else { return nil }
+        return (text as NSString).substring(with: m.range(at: 1))
+    }
+
     /// Does this rule fire? Returns the evidence lines, or nil if it doesn't.
     static func check(_ rule: Rule, in bundle: LogBundle) -> [String]? {
         var evidence: [String] = []
@@ -81,6 +112,25 @@ public enum Engine {
             let hits = anyList.compactMap { findFirst($0, in: bundle) }
             guard let first = hits.first else { return nil }
             evidence.append("\(first.file): \(first.line)")
+        }
+        for c in rule.count ?? [] {                           // pattern must repeat at least N times
+            let (total, first) = countMatches(c.pattern, in: bundle)
+            guard total >= c.at_least else { return nil }
+            evidence.append("\(total) matches, first in \(first ?? "?")")
+        }
+        if let fl = rule.files_lacking {                      // e.g. a log with no clean-ending marker
+            var bad: [String] = []
+            for (name, text) in bundle.sorted(by: { $0.key < $1.key }) {
+                guard name.range(of: fl.name, options: [.regularExpression, .caseInsensitive]) != nil,
+                      text.range(of: fl.text, options: [.regularExpression, .caseInsensitive]) == nil else { continue }
+                var line = name
+                if let lm = fl.last_match, let last = lastCapture(lm, in: text) {
+                    line += "  (last clock time in log: \(last))"
+                }
+                bad.append(line)
+            }
+            guard !bad.isEmpty else { return nil }
+            evidence.append(contentsOf: bad.prefix(5))
         }
         if let fileList = rule.files, !fileList.isEmpty {     // a file NAME must match
             let names = bundle.keys.sorted().filter { name in

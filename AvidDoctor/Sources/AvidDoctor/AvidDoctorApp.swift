@@ -9,6 +9,7 @@ final class DoctorModel: ObservableObject {
     @Published var scanning = false
     @Published var lastScan: Date?
     @Published var videoPath: String?
+    @Published var sources: [SourceReport] = []     // proof of what the last scan actually read
 
     // Grafana Cloud settings (the token itself lives in the Keychain, not here)
     @Published var grafana = GrafanaSettings.load()
@@ -24,16 +25,23 @@ final class DoctorModel: ObservableObject {
         return "checkmark.circle.fill"
     }
 
+    /// True when the scan could not see Pro Tools' own log, so "nothing found" would be meaningless.
+    var blind: Bool {
+        lastScan != nil && !sources.contains { $0.name == "Pro Tools session traces" && $0.status == .ok }
+    }
+
     /// Collect logs and run the rules on a background thread, then update the screen.
     func scan() {
         guard !scanning else { return }
         scanning = true
         let path = videoPath
         Task {
-            let result = await Task.detached { () -> [Finding] in
-                Engine.diagnose(bundle: Collector().collect(videoPath: path))
+            let result = await Task.detached { () -> ([Finding], [SourceReport]) in
+                let collected = Collector().collect(videoPath: path)
+                return (Engine.diagnose(bundle: collected.bundle), collected.sources)
             }.value
-            findings = result
+            findings = result.0
+            sources = result.1
             lastScan = Date()
             scanning = false
             if grafana.autoPush { sendToGrafana(test: false) }   // push results automatically if enabled
